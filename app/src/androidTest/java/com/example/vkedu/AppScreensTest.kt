@@ -13,6 +13,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -30,12 +32,19 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.vkedu.data.local.AppDatabase
+import com.example.vkedu.data.mapper.toDetailDto
+import com.example.vkedu.data.remote.api.CatalogApi
+import com.example.vkedu.data.remote.dto.CatalogAppDto
+import com.example.vkedu.data.repository.AppRepositoryImpl
 import com.example.vkedu.domain.model.App
 import com.example.vkedu.domain.model.Category
 import com.example.vkedu.domain.repository.AppRepository
 import com.example.vkedu.domain.usecase.GetAppByIdUseCase
+import com.example.vkedu.domain.usecase.ToggleWishlistUseCase
 import com.example.vkedu.presentation.appslist.AppListItem
 import com.example.vkedu.presentation.appslist.AppsListContent
 import com.example.vkedu.presentation.appslist.FeaturedAppCard
@@ -45,6 +54,9 @@ import com.example.vkedu.presentation.viewmodel.InstallState
 import com.example.vkedu.presentation.viewmodel.RatingsLoadingMode
 import com.example.vkedu.presentation.viewmodel.RatingsState
 import com.example.vkedu.ui.theme.VkeduTheme
+import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -70,14 +82,7 @@ class AppScreensTest {
     @Test
     fun installButtonCancelsAndRestartsActualViewModel() {
         val store = ViewModelStore()
-        lateinit var viewModel: AppDetailsViewModel
-        compose.runOnUiThread {
-            viewModel = AppDetailsViewModel(
-                GetAppByIdUseCase(DetailsRepository(app)),
-                SavedStateHandle(mapOf("appId" to app.id)),
-            )
-            store.put("details", viewModel)
-        }
+        val viewModel = compose.runOnUiThread { createDetailsViewModel(DetailsRepository(app), store) }
         try {
             compose.setContent { VkeduTheme { AppDetailsScreen(viewModel = viewModel) } }
 
@@ -102,6 +107,60 @@ class AppScreensTest {
     }
 
     @Test
+    fun wishlistToolbarFollowsRoomAndRetainsStatusAfterReopeningDatabase() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "wishlist-${UUID.randomUUID()}.db"
+        fun openDatabase() = Room.databaseBuilder(context, AppDatabase::class.java, databaseName).build()
+
+        var database = openDatabase()
+        var detail = app.toDetailDto()
+        val api = object : CatalogApi {
+            override suspend fun getCatalog(): List<CatalogAppDto> = error("Details must not load the catalog")
+            override suspend fun getAppDetail(id: String) = detail
+        }
+        val store = ViewModelStore()
+        fun createViewModel() = createDetailsViewModel(AppRepositoryImpl(api, database.appDetailsDao()), store)
+
+        try {
+            var viewModel by mutableStateOf(compose.runOnUiThread { createViewModel() })
+            compose.setContent { VkeduTheme { AppDetailsScreen(viewModel = viewModel) } }
+
+            val add = text(R.string.wishlist_add)
+            val remove = text(R.string.wishlist_remove)
+            compose.waitUntil(timeoutMillis = 10_000) {
+                (viewModel.state.value as? AppDetailsState.Content)?.isInWishlist == false
+            }
+            compose.onNodeWithContentDescription(add).assertIsDisplayed().assertIsOff().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                (viewModel.state.value as? AppDetailsState.Content)?.isInWishlist == true
+            }
+            compose.onNodeWithContentDescription(remove).assertIsDisplayed().assertIsOn()
+
+            compose.runOnIdle { store.clear() }
+            database.close()
+            database = openDatabase()
+            val updatedName = "Updated app name"
+            compose.runOnIdle {
+                detail = detail.copy(name = updatedName)
+                viewModel = createViewModel()
+            }
+            compose.waitUntil(timeoutMillis = 10_000) {
+                (viewModel.state.value as? AppDetailsState.Content)?.app?.name == updatedName
+            }
+            compose.onNodeWithText(updatedName).assertIsDisplayed()
+            compose.onNodeWithContentDescription(remove).assertIsOn().performClick()
+            compose.waitUntil(timeoutMillis = 10_000) {
+                (viewModel.state.value as? AppDetailsState.Content)?.isInWishlist == false
+            }
+            compose.onNodeWithContentDescription(add).assertIsDisplayed().assertIsOff()
+        } finally {
+            compose.runOnUiThread { store.clear() }
+            database.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
     fun detailsShowSelectedAppScreenshotsProgressAndBackAction() {
         var backClicks = 0
         var showcaseSelection: App? = null
@@ -110,6 +169,7 @@ class AppScreensTest {
                 AppDetailsContent(
                     state = AppDetailsState.Content(app, InstallState.Installing(35)),
                     onInstallClick = {},
+                    onToggleWishlist = {},
                     onRetry = {},
                     onBack = { backClicks++ },
                     onShowcaseAppClick = { showcaseSelection = it },
@@ -141,6 +201,7 @@ class AppScreensTest {
                 AppDetailsContent(
                     state = state,
                     onInstallClick = {},
+                    onToggleWishlist = {},
                     onRetry = {
                         retryClicks++
                         state = AppDetailsState.Content(app)
@@ -153,11 +214,13 @@ class AppScreensTest {
         compose.onNodeWithText(text(R.string.app_details_loading)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.install_app)).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.cancel_install)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.wishlist_add)).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.back)).performClick()
         compose.runOnIdle { state = AppDetailsState.Error }
         compose.onNodeWithText(text(R.string.app_details_load_error)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.install_app)).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.cancel_install)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.wishlist_add)).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.retry)).performClick()
         compose.onNodeWithText(text(R.string.install_app)).assertIsEnabled()
         compose.runOnIdle {
@@ -346,8 +409,19 @@ class AppScreensTest {
     private fun text(id: Int, vararg args: Any): String =
         InstrumentationRegistry.getInstrumentation().targetContext.getString(id, *args)
 
+    private fun createDetailsViewModel(repository: AppRepository, store: ViewModelStore) =
+        AppDetailsViewModel(
+            GetAppByIdUseCase(repository),
+            ToggleWishlistUseCase(repository),
+            SavedStateHandle(mapOf("appId" to app.id)),
+        ).also { store.put("details", it) }
+
     private class DetailsRepository(private val app: App) : AppRepository {
         override suspend fun getAppById(id: String): Result<App> = Result.success(app)
+        override fun observeAppDetails(id: String): Flow<App> = flowOf(app)
+        override suspend fun toggleWishlist(id: String) {
+            error("Unexpected wishlist update")
+        }
         override suspend fun getApps(): Result<List<App>> = error("Details must not load the catalog")
         override suspend fun getCategories(): Result<List<Category>> = error("Details must not load categories")
         override suspend fun loadRatingsSequentially(ids: List<String>): Map<String, Float> =

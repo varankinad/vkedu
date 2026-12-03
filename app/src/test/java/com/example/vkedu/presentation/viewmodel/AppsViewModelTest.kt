@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -802,6 +803,12 @@ class AppsViewModelTest {
 
         override suspend fun getAppById(id: String): Result<App> = catalogResult.mapCatching { apps ->
             apps.first { it.id == id }
+        }
+
+        override fun observeAppDetails(id: String): Flow<App> = error("Unexpected details observation")
+
+        override suspend fun toggleWishlist(id: String) {
+            error("Unexpected wishlist update")
         }
 
         override suspend fun loadRatingsSequentially(ids: List<String>): Map<String, Float> {

@@ -8,6 +8,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -99,29 +103,33 @@ class AppUseCasesTest {
     }
 
     @Test
-    fun getAppByIdDelegatesExactIdOnceAndReturnsAllRepositoryFields() = runTest {
+    fun getAppByIdDelegatesExactIdOnceAndEmitsStoredDetails() = runTest {
         val requestedId = "id/with spaces"
+        val storedApp = app.copy(isInWishlist = true)
         val repository = FakeAppRepository().apply {
             detailLoad = { Result.success(app) }
+            observeDetails = { flowOf(storedApp) }
         }
 
-        val result = GetAppByIdUseCase(repository)(requestedId)
+        val result = GetAppByIdUseCase(repository)(requestedId).first()
 
-        assertSame(app, result.getOrThrow())
+        assertSame(storedApp, result)
         assertEquals(listOf(requestedId), repository.detailIds)
+        assertEquals(listOf(app.id), repository.observedDetailIds)
     }
 
     @Test
-    fun getAppByIdReturnsOriginalRepositoryFailure() = runTest {
+    fun getAppByIdRethrowsOriginalRepositoryFailure() = runTest {
         val failure = IOException("Details unavailable")
         val repository = FakeAppRepository().apply {
             detailLoad = { Result.failure(failure) }
         }
 
-        val result = GetAppByIdUseCase(repository)(app.id)
+        val result = runCatching { GetAppByIdUseCase(repository)(app.id).first() }
 
         assertSame(failure, result.exceptionOrNull())
         assertEquals(listOf(app.id), repository.detailIds)
+        assertTrue(repository.observedDetailIds.isEmpty())
     }
 
     @Test
@@ -131,7 +139,7 @@ class AppUseCasesTest {
             detailLoad = { throw cancellation }
         }
 
-        val result = runCatching { GetAppByIdUseCase(repository)(app.id) }
+        val result = runCatching { GetAppByIdUseCase(repository)(app.id).first() }
 
         assertSame(cancellation, result.exceptionOrNull())
         assertEquals(listOf(app.id), repository.detailIds)
@@ -144,7 +152,7 @@ class AppUseCasesTest {
             detailLoad = { throw failure }
         }
 
-        val result = runCatching { GetAppByIdUseCase(repository)(app.id) }
+        val result = runCatching { GetAppByIdUseCase(repository)(app.id).first() }
 
         assertSame(failure, result.exceptionOrNull())
         assertEquals(listOf(app.id), repository.detailIds)
@@ -154,12 +162,14 @@ class AppUseCasesTest {
     fun getAppByIdLoadsEachRequestedIdWithoutReusingPreviousApp() = runTest {
         val repository = FakeAppRepository().apply {
             detailLoad = { id -> Result.success(app.copy(id = id)) }
+            observeDetails = { id -> flowOf(app.copy(id = id)) }
         }
         val useCase = GetAppByIdUseCase(repository)
 
-        assertEquals(app.copy(id = "beta"), useCase("beta").getOrThrow())
-        assertEquals(app.copy(id = "alpha"), useCase("alpha").getOrThrow())
+        assertEquals(app.copy(id = "beta"), useCase("beta").first())
+        assertEquals(app.copy(id = "alpha"), useCase("alpha").first())
         assertEquals(listOf("beta", "alpha"), repository.detailIds)
+        assertEquals(listOf("beta", "alpha"), repository.observedDetailIds)
     }
 
     @Test
@@ -311,6 +321,7 @@ class AppUseCasesTest {
     private class FakeAppRepository : AppRepository {
         var appsLoad: suspend () -> Result<List<App>> = { error("Unexpected catalog request") }
         var detailLoad: suspend (String) -> Result<App> = { error("Unexpected details request") }
+        var observeDetails: (String) -> Flow<App> = { error("Unexpected details observation") }
         var sequentialLoad: suspend (List<String>) -> Map<String, Float> = {
             error("Unexpected sequential ratings request")
         }
@@ -320,6 +331,7 @@ class AppUseCasesTest {
         var appsCalls = 0
             private set
         val detailIds = mutableListOf<String>()
+        val observedDetailIds = mutableListOf<String>()
         val sequentialRequests = mutableListOf<List<String>>()
         val parallelRequests = mutableListOf<List<String>>()
 
@@ -331,6 +343,15 @@ class AppUseCasesTest {
         override suspend fun getAppById(id: String): Result<App> {
             detailIds += id
             return detailLoad(id)
+        }
+
+        override fun observeAppDetails(id: String): Flow<App> {
+            observedDetailIds += id
+            return observeDetails(id)
+        }
+
+        override suspend fun toggleWishlist(id: String) {
+            error("Unexpected wishlist update")
         }
 
         override suspend fun getCategories(): Result<List<Category>> =

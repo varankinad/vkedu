@@ -1,5 +1,9 @@
 package com.example.vkedu.data.repository
 
+import com.example.vkedu.data.local.AppDetailsDao
+import com.example.vkedu.data.local.AppDetailsEntity
+import com.example.vkedu.data.mapper.toDomain
+import com.example.vkedu.data.mapper.toEntity
 import com.example.vkedu.data.remote.api.CatalogApi
 import com.example.vkedu.data.remote.api.CatalogHttpApi
 import com.example.vkedu.data.remote.dto.AppDetailDto
@@ -14,6 +18,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -58,7 +67,7 @@ class AppRepositoryImplTest {
     fun getAppsMapsCatalogAndPreservesApiOrder() = runTest {
         val api = StubCatalogApi(catalog = catalog)
 
-        val result = AppRepositoryImpl(api).getApps()
+        val result = createRepository(api).getApps()
 
         assertEquals(
             listOf(
@@ -94,7 +103,7 @@ class AppRepositoryImplTest {
     fun getAppsReturnsSuccessfulEmptyListForEmptyCatalog() = runTest {
         val api = StubCatalogApi()
 
-        val result = AppRepositoryImpl(api).getApps()
+        val result = createRepository(api).getApps()
 
         assertEquals(emptyList<App>(), result.getOrThrow())
         assertEquals(1, api.catalogCalls)
@@ -104,7 +113,7 @@ class AppRepositoryImplTest {
     fun getCategoriesRemovesDuplicatesAndPreservesFirstAppearanceOrder() = runTest {
         val api = StubCatalogApi(catalog = catalog)
 
-        val result = AppRepositoryImpl(api).getCategories()
+        val result = createRepository(api).getCategories()
 
         assertEquals(
             listOf(Category("TOOLS", "TOOLS"), Category("GAMES", "GAMES")),
@@ -118,7 +127,7 @@ class AppRepositoryImplTest {
     fun getCategoriesReturnsSuccessfulEmptyListForEmptyCatalog() = runTest {
         val api = StubCatalogApi()
 
-        val result = AppRepositoryImpl(api).getCategories()
+        val result = createRepository(api).getCategories()
 
         assertEquals(emptyList<Category>(), result.getOrThrow())
         assertEquals(1, api.catalogCalls)
@@ -139,8 +148,9 @@ class AppRepositoryImplTest {
             screenshotUrlList = listOf("https://example.test/second.png", "https://example.test/first.png"),
         )
         val api = StubCatalogApi(detail = detail)
+        val repository = createRepository(api)
 
-        val result = AppRepositoryImpl(api).getAppById(requestedId)
+        val result = repository.getAppById(requestedId)
 
         assertEquals(
             App(
@@ -156,8 +166,19 @@ class AppRepositoryImplTest {
             ),
             result.getOrThrow(),
         )
+        assertEquals(result.getOrThrow(), repository.observeAppDetails(detail.id).first())
         assertEquals(listOf(requestedId), api.detailIds)
         assertEquals(0, api.catalogCalls)
+    }
+
+    @Test
+    fun getAppByIdReturnsCachedWishlistStatusWhenNetworkIsUnavailable() = runTest {
+        val app = catalog.first().toDomain().copy(isInWishlist = true)
+        val dao = FakeAppDetailsDao()
+        dao.upsertAppDetails(app.toEntity())
+        val repository = AppRepositoryImpl(FailingCatalogApi(IOException("Offline")), dao)
+
+        assertEquals(app, repository.getAppById(app.id).getOrThrow())
     }
 
     @Test
@@ -168,7 +189,7 @@ class AppRepositoryImplTest {
         }
         val start = currentTime
 
-        val result = AppRepositoryImpl(api).loadRatingsSequentially(ids)
+        val result = createRepository(api).loadRatingsSequentially(ids)
 
         assertEquals(ratings, result)
         assertEquals(ids, api.startedIds)
@@ -186,7 +207,7 @@ class AppRepositoryImplTest {
             ratings.getValue(id)
         }
         val start = currentTime
-        val loading = async { AppRepositoryImpl(api).loadRatingsInParallel(ids) }
+        val loading = async { createRepository(api).loadRatingsInParallel(ids) }
 
         runCurrent()
         assertEquals(ids.toSet(), api.startedIds.toSet())
@@ -216,7 +237,7 @@ class AppRepositoryImplTest {
             ratings.getValue(id)
         }
 
-        val result = AppRepositoryImpl(api).loadRatingsInParallel(ids)
+        val result = createRepository(api).loadRatingsInParallel(ids)
 
         assertEquals(ids.reversed(), api.completedIds)
         assertEquals(ratings, result)
@@ -229,7 +250,7 @@ class AppRepositoryImplTest {
         val api = RecordingCatalogApi(now = { currentTime }) {
             error("Empty input must not request ratings")
         }
-        val repository = AppRepositoryImpl(api)
+        val repository = createRepository(api)
 
         assertTrue(repository.loadRatingsSequentially(emptyList()).isEmpty())
         assertTrue(repository.loadRatingsInParallel(emptyList()).isEmpty())
@@ -244,7 +265,7 @@ class AppRepositoryImplTest {
             delay(1500)
             ratings.getValue(id)
         }
-        val loading = async { AppRepositoryImpl(api).loadRatingsSequentially(ids) }
+        val loading = async { createRepository(api).loadRatingsSequentially(ids) }
 
         runCurrent()
         assertEquals(listOf(ids.first()), api.startedIds)
@@ -267,7 +288,7 @@ class AppRepositoryImplTest {
             delay(1500)
             ratings.getValue(id)
         }
-        val loading = async { AppRepositoryImpl(api).loadRatingsInParallel(ids) }
+        val loading = async { createRepository(api).loadRatingsInParallel(ids) }
 
         runCurrent()
         assertEquals(ids.size, api.activeRequests)
@@ -299,7 +320,7 @@ class AppRepositoryImplTest {
         }
 
         supervisorScope {
-            val loading = async { AppRepositoryImpl(api).loadRatingsInParallel(ids) }
+            val loading = async { createRepository(api).loadRatingsInParallel(ids) }
             runCurrent()
             assertEquals(ids.toSet(), api.startedIds.toSet())
             assertEquals(ids.size, api.activeRequests)
@@ -328,7 +349,7 @@ class AppRepositoryImplTest {
             ratings.getValue(id)
         }
 
-        val result = runCatching { AppRepositoryImpl(api).loadRatingsSequentially(ids) }
+        val result = runCatching { createRepository(api).loadRatingsSequentially(ids) }
 
         assertSame(failure, result.exceptionOrNull())
         assertEquals(ids.take(failingIndex + 1), api.startedIds)
@@ -357,7 +378,7 @@ class AppRepositoryImplTest {
     @Test
     fun catalogLoadMethodsRethrowCancellationInsteadOfReturningResultFailure() = runTest {
         val cancellation = CancellationException("Catalog request cancelled")
-        val repository = AppRepositoryImpl(FailingCatalogApi(cancellation))
+        val repository = createRepository(FailingCatalogApi(cancellation))
 
         assertSame(
             "getApps must rethrow cancellation",
@@ -379,7 +400,7 @@ class AppRepositoryImplTest {
     @Test
     fun catalogLoadMethodsStillReturnResultFailureForOtherExceptions() = runTest {
         val failure = IOException("Catalog request failed")
-        val repository = AppRepositoryImpl(FailingCatalogApi(failure))
+        val repository = createRepository(FailingCatalogApi(failure))
 
         assertSame("getApps must return Result.failure", failure, repository.getApps().exceptionOrNull())
         assertSame(
@@ -444,6 +465,8 @@ class AppRepositoryImplTest {
         assertEquals(1, catalogCalls)
         assertEquals(listOf(detailId), detailIds)
     }
+
+    private fun createRepository(api: CatalogApi) = AppRepositoryImpl(api, FakeAppDetailsDao())
 
     private fun assertSimulatedRating(rating: Float) {
         assertTrue("Rating must be in 3.0..5.0, but was $rating", rating in 3f..5f)
@@ -511,6 +534,25 @@ class AppRepositoryImplTest {
             } finally {
                 activeRequests--
             }
+        }
+    }
+}
+
+internal class FakeAppDetailsDao : AppDetailsDao {
+    private val rows = MutableStateFlow(emptyMap<String, AppDetailsEntity>())
+
+    override fun getAppDetails(id: String): Flow<AppDetailsEntity?> = rows.map { it[id] }
+
+    override suspend fun findAppDetails(id: String): AppDetailsEntity? = rows.value[id]
+
+    override suspend fun upsertAppDetails(entity: AppDetailsEntity) {
+        rows.update { it + (entity.id to entity) }
+    }
+
+    override suspend fun updateWishlistStatus(id: String, isInWishlist: Boolean) {
+        rows.update { current ->
+            val entity = current[id] ?: return@update current
+            current + (id to entity.copy(isInWishlist = isInWishlist))
         }
     }
 }

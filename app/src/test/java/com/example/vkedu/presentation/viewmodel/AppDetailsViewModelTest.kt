@@ -6,11 +6,17 @@ import com.example.vkedu.domain.model.App
 import com.example.vkedu.domain.model.Category
 import com.example.vkedu.domain.repository.AppRepository
 import com.example.vkedu.domain.usecase.GetAppByIdUseCase
+import com.example.vkedu.domain.usecase.ToggleWishlistUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -224,6 +230,53 @@ class AppDetailsViewModelTest {
             assertEquals(AppDetailsState.Loading, viewModel.state.value)
             assertEquals(listOf(app.id), repository.requestedIds)
         }
+    }
+
+    @Test
+    fun wishlistChangesAfterRepositoryUpdateWithoutResettingInstallProgress() = runTest(mainDispatcher) {
+        val repository = FakeAppRepository { Result.success(app) }.apply {
+            beforeToggleWishlist = { delay(150) }
+        }
+        val viewModel = createViewModel(repository)
+        viewModel.toggleWishlist()
+        runCurrent()
+
+        viewModel.onInstallClick()
+        viewModel.toggleWishlist()
+        runCurrent()
+        assertContent(viewModel, InstallState.Installing(0))
+
+        advanceTimeBy(150)
+        runCurrent()
+        assertEquals(
+            AppDetailsState.Content(app.copy(isInWishlist = true), InstallState.Installing(5)),
+            viewModel.state.value,
+        )
+
+        viewModel.toggleWishlist()
+        advanceTimeBy(150)
+        runCurrent()
+        assertContent(viewModel, InstallState.Installing(10))
+        assertEquals(listOf(app.id, app.id), repository.wishlistRequests)
+        assertEquals(listOf(app.id), repository.requestedIds)
+    }
+
+    @Test
+    fun failedWishlistWriteKeepsContentAndNextToggleCanSucceed() = runTest(mainDispatcher) {
+        val repository = FakeAppRepository { Result.success(app) }.apply {
+            beforeToggleWishlist = { error("Wishlist write failed") }
+        }
+        val viewModel = createViewModel(repository)
+        runCurrent()
+
+        viewModel.toggleWishlist()
+        runCurrent()
+        assertEquals(AppDetailsState.Content(app, hasWishlistError = true), viewModel.state.value)
+
+        repository.beforeToggleWishlist = {}
+        viewModel.toggleWishlist()
+        runCurrent()
+        assertEquals(AppDetailsState.Content(app.copy(isInWishlist = true)), viewModel.state.value)
     }
 
     @Test
@@ -480,7 +533,11 @@ class AppDetailsViewModelTest {
         appId: String? = app.id,
     ): AppDetailsViewModel {
         val initialState = if (appId == null) emptyMap() else mapOf("appId" to appId)
-        return AppDetailsViewModel(GetAppByIdUseCase(repository), SavedStateHandle(initialState)).also {
+        return AppDetailsViewModel(
+            GetAppByIdUseCase(repository),
+            ToggleWishlistUseCase(repository),
+            SavedStateHandle(initialState),
+        ).also {
             viewModelStore.put("app-details-${nextViewModelId++}", it)
         }
     }
@@ -492,7 +549,10 @@ class AppDetailsViewModelTest {
     private class FakeAppRepository(
         private val loadApp: suspend (String) -> Result<App>,
     ) : AppRepository {
+        private val storedApp = MutableStateFlow<App?>(null)
+        var beforeToggleWishlist: suspend () -> Unit = {}
         val requestedIds = mutableListOf<String>()
+        val wishlistRequests = mutableListOf<String>()
         var activeRequests = 0
             private set
         var cancelledRequests = 0
@@ -502,13 +562,21 @@ class AppDetailsViewModelTest {
             requestedIds += id
             activeRequests++
             try {
-                return loadApp(id)
+                return loadApp(id).onSuccess { storedApp.value = it }
             } catch (exception: CancellationException) {
                 cancelledRequests++
                 throw exception
             } finally {
                 activeRequests--
             }
+        }
+
+        override fun observeAppDetails(id: String): Flow<App> = storedApp.filterNotNull().filter { it.id == id }
+
+        override suspend fun toggleWishlist(id: String) {
+            wishlistRequests += id
+            beforeToggleWishlist()
+            storedApp.update { app -> if (app?.id == id) app.copy(isInWishlist = !app.isInWishlist) else app }
         }
 
         override suspend fun getApps(): Result<List<App>> =

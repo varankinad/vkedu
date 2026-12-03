@@ -27,7 +27,7 @@ class RatingsBenchmarkTest {
 
             override suspend fun getAppDetail(id: String): AppDetailDto =
                 error("The benchmark must not fetch HTTP app details")
-        })
+        }, FakeAppDetailsDao())
 
         println("Ratings benchmark source: AppsDataSource.apps; unique ID count=${ids.size}")
         println(

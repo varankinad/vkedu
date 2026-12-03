@@ -145,4 +145,11 @@ class AppMapperTest {
 
         assertEquals(detailApp, app.toDetailDto().toDomain())
     }
+
+    @Test
+    fun entityRoundTripPreservesDetailsAndWishlist() {
+        val app = detailApp.copy(category = Category("TOOLS", "Displayed tools title"), isInWishlist = true)
+
+        assertEquals(app, app.toEntity().toDomain())
+    }
 }

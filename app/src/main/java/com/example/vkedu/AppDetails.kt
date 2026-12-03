@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -56,6 +59,7 @@ fun AppDetailsScreen(
     AppDetailsContent(
         state = state,
         onInstallClick = viewModel::onInstallClick,
+        onToggleWishlist = viewModel::toggleWishlist,
         onRetry = viewModel::retry,
         onBack = onBack,
         onShowcaseAppClick = onShowcaseAppClick,
@@ -67,6 +71,7 @@ fun AppDetailsScreen(
 internal fun AppDetailsContent(
     state: AppDetailsState,
     onInstallClick: () -> Unit,
+    onToggleWishlist: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     onBack: () -> Unit = {},
@@ -76,9 +81,26 @@ internal fun AppDetailsContent(
         modifier = modifier,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         topBar = {
-            Row(modifier = Modifier.statusBarsPadding().padding(horizontal = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 TextButton(onClick = onBack) {
                     Text(stringResource(R.string.back))
+                }
+                if (state is AppDetailsState.Content) {
+                    val isInWishlist = state.isInWishlist
+                    IconToggleButton(checked = isInWishlist, onCheckedChange = { onToggleWishlist() }) {
+                        Icon(
+                            painter = painterResource(
+                                if (isInWishlist) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+                            ),
+                            contentDescription = stringResource(
+                                if (isInWishlist) R.string.wishlist_remove else R.string.wishlist_add,
+                            ),
+                        )
+                    }
                 }
             }
         },
@@ -124,6 +146,13 @@ internal fun AppDetailsContent(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp),
                 ) {
+                    if (state.hasWishlistError) {
+                        Text(
+                            text = stringResource(R.string.wishlist_update_error),
+                            modifier = Modifier.padding(bottom = 16.dp),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -322,6 +351,7 @@ private fun Preview() {
         AppDetailsContent(
             state = AppDetailsState.Content(showcaseApps.first(), InstallState.Installing(35)),
             onInstallClick = {},
+            onToggleWishlist = {},
             onRetry = {},
         )
     }

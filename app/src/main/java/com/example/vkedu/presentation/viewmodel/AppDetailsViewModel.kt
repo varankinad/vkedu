@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.vkedu.domain.usecase.GetAppByIdUseCase
+import com.example.vkedu.domain.usecase.ToggleWishlistUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ import javax.inject.Inject
 @HiltViewModel
 class AppDetailsViewModel @Inject constructor(
     private val getAppByIdUseCase: GetAppByIdUseCase,
+    private val toggleWishlistUseCase: ToggleWishlistUseCase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val appId: String? = savedStateHandle["appId"]
@@ -43,11 +45,33 @@ class AppDetailsViewModel @Inject constructor(
         _state.value = AppDetailsState.Loading
         viewModelScope.launch {
             try {
-                _state.value = AppDetailsState.Content(getAppByIdUseCase(id).getOrThrow())
+                getAppByIdUseCase(id).collect { app ->
+                    _state.update { state ->
+                        (state as? AppDetailsState.Content)?.copy(app = app)
+                            ?: AppDetailsState.Content(app)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.value = AppDetailsState.Error
+            }
+        }
+    }
+
+    fun toggleWishlist() {
+        val content = _state.value as? AppDetailsState.Content ?: return
+        viewModelScope.launch {
+            val hasError = try {
+                toggleWishlistUseCase(content.app.id)
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                true
+            }
+            _state.update { state ->
+                (state as? AppDetailsState.Content)?.copy(hasWishlistError = hasError) ?: state
             }
         }
     }

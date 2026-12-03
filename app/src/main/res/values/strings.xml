@@ -11,6 +11,9 @@
     <string name="back">Назад</string>
     <string name="app_details_loading">Загрузка приложения</string>
     <string name="app_details_load_error">Не удалось загрузить приложение</string>
+    <string name="wishlist_add">Добавить в избранное</string>
+    <string name="wishlist_remove">Убрать из избранного</string>
+    <string name="wishlist_update_error">Не удалось обновить избранное</string>
     <string name="install_app">Установить</string>
     <string name="cancel_install">Отменить</string>
     <string name="install_progress">%1$d%%</string>

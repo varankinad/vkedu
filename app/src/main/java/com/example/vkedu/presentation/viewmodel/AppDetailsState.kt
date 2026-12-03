@@ -8,7 +8,10 @@ sealed interface AppDetailsState {
     data class Content(
         val app: App,
         val installState: InstallState = InstallState.NotInstalled,
-    ) : AppDetailsState
+        val hasWishlistError: Boolean = false,
+    ) : AppDetailsState {
+        val isInWishlist: Boolean get() = app.isInWishlist
+    }
 }
 
 sealed interface InstallState {
