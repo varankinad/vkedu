@@ -528,6 +528,84 @@ class AppDetailsViewModelTest {
         }
     }
 
+    @Test
+    fun openScreenshotShowsSelectedIndexAndNavigationStaysWithinBounds() = runTest(mainDispatcher) {
+        val viewModel = createViewModel()
+        runCurrent()
+
+        assertEquals(null, viewModel.viewerState.value)
+        viewModel.previousScreenshot()
+        viewModel.nextScreenshot()
+        assertEquals(null, viewModel.viewerState.value)
+
+        viewModel.openScreenshot(0)
+        assertEquals(ScreenshotViewerState(app.screenshotUrlList, 0), viewModel.viewerState.value)
+        assertEquals("https://example.com/selected-app/screenshot-1.png", viewModel.viewerState.value?.currentUrl)
+        assertTrue(viewModel.viewerState.value?.hasPrevious == false)
+        assertTrue(viewModel.viewerState.value?.hasNext == true)
+
+        viewModel.previousScreenshot()
+        assertEquals(0, viewModel.viewerState.value?.selectedIndex)
+
+        viewModel.nextScreenshot()
+        assertEquals(1, viewModel.viewerState.value?.selectedIndex)
+        assertTrue(viewModel.viewerState.value?.hasPrevious == true)
+        assertTrue(viewModel.viewerState.value?.hasNext == false)
+        assertEquals("https://example.com/selected-app/screenshot-2.png", viewModel.viewerState.value?.currentUrl)
+
+        viewModel.nextScreenshot()
+        assertEquals(1, viewModel.viewerState.value?.selectedIndex)
+
+        viewModel.previousScreenshot()
+        assertEquals(0, viewModel.viewerState.value?.selectedIndex)
+
+        viewModel.closeScreenshot()
+        assertEquals(null, viewModel.viewerState.value)
+    }
+
+    @Test
+    fun openScreenshotIgnoresInvalidIndexesAndNonContentState() = runTest(mainDispatcher) {
+        val repository = FakeAppRepository { Result.success(app) }
+        val loadingViewModel = createViewModel(repository)
+        loadingViewModel.openScreenshot(0)
+        assertEquals(null, loadingViewModel.viewerState.value)
+        runCurrent()
+
+        loadingViewModel.openScreenshot(-1)
+        loadingViewModel.openScreenshot(app.screenshotUrlList.size)
+        assertEquals(null, loadingViewModel.viewerState.value)
+
+        val failedViewModel = createViewModel(FakeAppRepository { Result.failure(IllegalStateException("fail")) })
+        runCurrent()
+        assertEquals(AppDetailsState.Error, failedViewModel.state.value)
+        failedViewModel.openScreenshot(0)
+        assertEquals(null, failedViewModel.viewerState.value)
+
+        val noScreenshots = app.copy(screenshotUrlList = emptyList())
+        val emptyViewModel = createViewModel(FakeAppRepository { Result.success(noScreenshots) })
+        runCurrent()
+        emptyViewModel.openScreenshot(0)
+        assertEquals(null, emptyViewModel.viewerState.value)
+    }
+
+    @Test
+    fun viewerStateSurvivesContentUpdatesAndClosesIndependently() = runTest(mainDispatcher) {
+        val repository = FakeAppRepository { Result.success(app) }
+        val viewModel = createViewModel(repository)
+        runCurrent()
+        viewModel.openScreenshot(1)
+        viewModel.onInstallClick()
+        runCurrent()
+        advanceTimeBy(300)
+        runCurrent()
+
+        assertEquals(1, viewModel.viewerState.value?.selectedIndex)
+        assertEquals(InstallState.Installing(10), (viewModel.state.value as AppDetailsState.Content).installState)
+        viewModel.closeScreenshot()
+        assertEquals(null, viewModel.viewerState.value)
+        assertEquals(InstallState.Installing(10), (viewModel.state.value as AppDetailsState.Content).installState)
+    }
+
     private fun createViewModel(
         repository: AppRepository = FakeAppRepository { Result.success(app) },
         appId: String? = app.id,

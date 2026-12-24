@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.vkedu.data.local.AppDatabase
@@ -53,12 +55,14 @@ import com.example.vkedu.presentation.viewmodel.AppDetailsViewModel
 import com.example.vkedu.presentation.viewmodel.InstallState
 import com.example.vkedu.presentation.viewmodel.RatingsLoadingMode
 import com.example.vkedu.presentation.viewmodel.RatingsState
+import com.example.vkedu.presentation.viewmodel.ScreenshotViewerState
 import com.example.vkedu.ui.theme.VkeduTheme
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -401,6 +405,181 @@ class AppScreensTest {
             )
         }
     }
+
+    @Test
+    fun tappingSpecificScreenshotOpensViewerOnThatImageAndNavigatesWithBounds() {
+        val screenshots = List(3) { pngDataUri() }
+        val appWithScreenshots = app.copy(screenshotUrlList = screenshots)
+        var viewerState by mutableStateOf<ScreenshotViewerState?>(null)
+        compose.setContent {
+            VkeduTheme {
+                AppDetailsContent(
+                    state = AppDetailsState.Content(appWithScreenshots),
+                    onInstallClick = {},
+                    onToggleWishlist = {},
+                    onRetry = {},
+                    onScreenshotClick = { index ->
+                        viewerState = ScreenshotViewerState(screenshots, index)
+                    },
+                    screenshotViewerState = viewerState,
+                    onPreviousScreenshot = {
+                        viewerState = viewerState?.let { state ->
+                            state.copy(selectedIndex = (state.selectedIndex - 1).coerceAtLeast(0))
+                        }
+                    },
+                    onNextScreenshot = {
+                        viewerState = viewerState?.let { state ->
+                            state.copy(selectedIndex = (state.selectedIndex + 1).coerceAtMost(screenshots.lastIndex))
+                        }
+                    },
+                    onCloseScreenshot = { viewerState = null },
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription(text(R.string.app_screenshot, 2))
+            .performScrollTo()
+            .performClick()
+        compose.runOnIdle { assertEquals(1, viewerState?.selectedIndex) }
+        compose.onNodeWithText(text(R.string.screenshot_position, 2, 3)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).assertIsEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_next)).assertIsEnabled()
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithContentDescription(text(R.string.screenshot_viewer_image, 2))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNodeWithText(text(R.string.screenshot_next)).performClick()
+        compose.runOnIdle { assertEquals(2, viewerState?.selectedIndex) }
+        compose.onNodeWithText(text(R.string.screenshot_position, 3, 3)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_next)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).assertIsEnabled()
+
+        compose.onNodeWithText(text(R.string.screenshot_previous)).performClick()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).performClick()
+        compose.runOnIdle { assertEquals(0, viewerState?.selectedIndex) }
+        compose.onNodeWithText(text(R.string.screenshot_position, 1, 3)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_next)).assertIsEnabled()
+
+        compose.onNodeWithText(text(R.string.screenshot_close)).performClick()
+        compose.runOnIdle { assertNull(viewerState) }
+        compose.onNodeWithText(text(R.string.screenshot_position, 1, 3)).assertDoesNotExist()
+        compose.onNodeWithText(app.name).assertIsDisplayed()
+    }
+
+    @Test
+    fun screenshotViewerClosesWithSystemBackAndKeepsCard() {
+        val appWithScreenshots = app.copy(
+            screenshotUrlList = listOf(
+                "https://example.test/screen-1.png",
+                "https://example.test/screen-2.png",
+            ),
+        )
+        var viewerState by mutableStateOf<ScreenshotViewerState?>(null)
+        compose.setContent {
+            VkeduTheme {
+                AppDetailsContent(
+                    state = AppDetailsState.Content(appWithScreenshots),
+                    onInstallClick = {},
+                    onToggleWishlist = {},
+                    onRetry = {},
+                    onScreenshotClick = { index ->
+                        viewerState = ScreenshotViewerState(appWithScreenshots.screenshotUrlList, index)
+                    },
+                    screenshotViewerState = viewerState,
+                    onCloseScreenshot = { viewerState = null },
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription(text(R.string.app_screenshot, 1)).performClick()
+        compose.onNodeWithText(text(R.string.screenshot_position, 1, 2)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_next)).assertIsEnabled()
+
+        pressBack()
+        compose.waitUntil(timeoutMillis = 5_000) { viewerState == null }
+        compose.onNodeWithText(text(R.string.screenshot_position, 1, 2)).assertDoesNotExist()
+        compose.onNodeWithText(app.name).assertIsDisplayed()
+    }
+
+    @Test
+    fun screenshotLoadErrorMessageIsShownAndViewerCanStillBeClosed() {
+        val appWithoutValidScreenshots = app.copy(screenshotUrlList = listOf(""))
+        var viewerState by mutableStateOf<ScreenshotViewerState?>(null)
+        compose.setContent {
+            VkeduTheme {
+                AppDetailsContent(
+                    state = AppDetailsState.Content(appWithoutValidScreenshots),
+                    onInstallClick = {},
+                    onToggleWishlist = {},
+                    onRetry = {},
+                    onScreenshotClick = { index ->
+                        viewerState = ScreenshotViewerState(appWithoutValidScreenshots.screenshotUrlList, index)
+                    },
+                    screenshotViewerState = viewerState,
+                    onCloseScreenshot = { viewerState = null },
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription(text(R.string.app_screenshot, 1)).performClick()
+        compose.waitUntil(timeoutMillis = 10_000) {
+            compose.onAllNodesWithText(text(R.string.screenshot_load_error))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(text(R.string.screenshot_load_error)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_position, 1, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_next)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_close)).performClick()
+        compose.runOnIdle { assertNull(viewerState) }
+        compose.onNodeWithText(text(R.string.screenshot_load_error)).assertDoesNotExist()
+        compose.onNodeWithText(app.name).assertIsDisplayed()
+    }
+
+    @Test
+    fun singleScreenshotShowsSingleCounterAndDisabledNavigation() {
+        var viewerState by mutableStateOf<ScreenshotViewerState?>(ScreenshotViewerState(listOf(""), 0))
+        compose.setContent {
+            VkeduTheme {
+                AppDetailsContent(
+                    state = AppDetailsState.Content(app.copy(screenshotUrlList = listOf(""))),
+                    onInstallClick = {},
+                    onToggleWishlist = {},
+                    onRetry = {},
+                    screenshotViewerState = viewerState,
+                    onCloseScreenshot = { viewerState = null },
+                )
+            }
+        }
+
+        compose.onNodeWithText(text(R.string.screenshot_position, 1, 1)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.screenshot_previous)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_next)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.screenshot_close)).assertIsEnabled()
+    }
+
+    @Test
+    fun cardWithoutScreenshotsShowsNoScreenshotBlock() {
+        compose.setContent {
+            VkeduTheme {
+                AppDetailsContent(
+                    state = AppDetailsState.Content(app.copy(screenshotUrlList = emptyList())),
+                    onInstallClick = {},
+                    onToggleWishlist = {},
+                    onRetry = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText(text(R.string.screenshot_title)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.screenshot_viewer_image, 1)).assertDoesNotExist()
+    }
+
+    private fun pngDataUri(): String =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
     private fun catalogApps(): List<App> = List(5) { index ->
         app.copy(id = "catalog-$index", name = "Catalog app $index", screenshotUrlList = emptyList())

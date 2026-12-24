@@ -25,6 +25,9 @@ class AppDetailsViewModel @Inject constructor(
     private val _state = MutableStateFlow<AppDetailsState>(AppDetailsState.Loading)
     val state = _state.asStateFlow()
 
+    private val _viewerState = MutableStateFlow<ScreenshotViewerState?>(null)
+    val viewerState = _viewerState.asStateFlow()
+
     private var installJob: Job? = null
 
     init {
@@ -33,6 +36,30 @@ class AppDetailsViewModel @Inject constructor(
 
     fun retry() {
         if (_state.value == AppDetailsState.Error) loadApp()
+    }
+
+    fun openScreenshot(index: Int) {
+        val screenshots = (_state.value as? AppDetailsState.Content)?.app?.screenshotUrlList ?: return
+        if (index !in screenshots.indices) return
+        _viewerState.value = ScreenshotViewerState(screenshots, index)
+    }
+
+    fun previousScreenshot() {
+        _viewerState.update { state ->
+            if (state == null || !state.hasPrevious) state
+            else state.copy(selectedIndex = state.selectedIndex - 1)
+        }
+    }
+
+    fun nextScreenshot() {
+        _viewerState.update { state ->
+            if (state == null || !state.hasNext) state
+            else state.copy(selectedIndex = state.selectedIndex + 1)
+        }
+    }
+
+    fun closeScreenshot() {
+        _viewerState.value = null
     }
 
     private fun loadApp() {

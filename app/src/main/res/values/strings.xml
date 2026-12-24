@@ -18,6 +18,12 @@
     <string name="cancel_install">Отменить</string>
     <string name="install_progress">%1$d%%</string>
     <string name="app_screenshot">Скриншот %1$d</string>
+    <string name="screenshot_close">Закрыть</string>
+    <string name="screenshot_previous">Предыдущий</string>
+    <string name="screenshot_next">Следующий</string>
+    <string name="screenshot_position">%1$d из %2$d</string>
+    <string name="screenshot_viewer_image">Просмотр снимка %1$d</string>
+    <string name="screenshot_load_error">Не удалось загрузить снимок</string>
     <string name="compare_ratings">Сравнить загрузку рейтингов</string>
     <string name="ratings_id_count">Количество ID: %1$d</string>
     <string name="ratings_loading_sequential">Последовательная загрузка рейтингов</string>
